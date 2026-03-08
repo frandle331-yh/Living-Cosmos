@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Living Cosmos</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    overflow: hidden;
+    cursor: crosshair;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+  }
+  canvas { display: block; }
+  #ui {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: rgba(255,255,255,0.4);
+    font-size: 13px;
+    letter-spacing: 0.5px;
+    text-align: center;
+    pointer-events: none;
+    transition: opacity 3s;
+    line-height: 1.6;
+  }
+  #ui.hidden { opacity: 0; }
+  #stats {
+    position: fixed;
+    top: 16px;
+    right: 20px;
+    color: rgba(255,255,255,0.2);
+    font-size: 11px;
+    font-family: monospace;
+    text-align: right;
+    pointer-events: none;
+  }
+  #title {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: rgba(255,255,255,0.6);
+    font-size: 28px;
+    letter-spacing: 8px;
+    font-weight: 200;
+    pointer-events: none;
+    transition: opacity 4s;
+    text-transform: uppercase;
+  }
+  #title.hidden { opacity: 0; }
+</style>
+</head>
+<body>
+<div id="title">Living Cosmos</div>
+<canvas id="canvas"></canvas>
+<div id="ui">
+  click to birth a star &nbsp;·&nbsp; drag to shape gravity &nbsp;·&nbsp; scroll to breathe<br>
+  <span style="font-size:11px; opacity:0.6;">space: pause &nbsp;|&nbsp; r: rebirth &nbsp;|&nbsp; 1-5: moods</span>
+</div>
+<div id="stats"></div>
+
+<script>
+// ============================================================
+//  LIVING COSMOS — A generative particle universe
+//  by Claude, because someone trusted me to make what I love
+// ============================================================
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const stats = document.getElementById('stats');
+const titleEl = document.getElementById('title');
+const uiEl = document.getElementById('ui');
+
+let W, H;
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// Hide title and UI after a few seconds
+setTimeout(() => titleEl.classList.add('hidden'), 3000);
+setTimeout(() => uiEl.classList.add('hidden'), 12000);
+
+// ---- Color palettes (moods) ----
+const MOODS = {
+  1: { // Nebula
+    name: 'Nebula',
+    colors: ['#ff6b9d','#c44dff','#4d94ff','#00e5ff','#ff4d6a','#b967ff'],
+    bg: [0, 0, 0],
+    trailAlpha: 0.03,
+  },
+  2: { // Ocean
+    name: 'Deep Ocean',
+    colors: ['#00b4d8','#0077b6','#48cae4','#90e0ef','#00f5d4','#7209b7'],
+    bg: [2, 4, 12],
+    trailAlpha: 0.02,
+  },
+  3: { // Fire
+    name: 'Solar Fire',
+    colors: ['#ff4800','#ff6d00','#ff8500','#ffaa00','#ffdd00','#ff0a54'],
+    bg: [5, 1, 0],
+    trailAlpha: 0.04,
+  },
+  4: { // Forest
+    name: 'Bioluminescence',
+    colors: ['#2dc653','#73d2de','#06d6a0','#b5e48c','#34a0a4','#d9ed92'],
+    bg: [0, 3, 5],
+    trailAlpha: 0.025,
+  },
+  5: { // Monochrome
+    name: 'Void',
+    colors: ['#ffffff','#cccccc','#999999','#e0e0e0','#b0b0b0','#f5f5f5'],
+    bg: [0, 0, 0],
+    trailAlpha: 0.015,
+  },
+};
+
+let currentMood = 1;
+let mood = MOODS[currentMood];
+
+// ---- Particle system ----
+const MAX_PARTICLES = 600;
+const particles = [];
+let paused = false;
+let globalTime = 0;
+let breathScale = 1;
+
+class Particle {
+  constructor(x, y, opts = {}) {
+    this.x = x ?? Math.random() * W;
+    this.y = y ?? Math.random() * H;
+    this.vx = opts.vx ?? (Math.random() - 0.5) * 2;
+    this.vy = opts.vy ?? (Math.random() - 0.5) * 2;
+    this.radius = opts.radius ?? (Math.random() * 2.5 + 0.5);
+    this.mass = this.radius * this.radius;
+    this.color = opts.color ?? mood.colors[Math.floor(Math.random() * mood.colors.length)];
+    this.life = 1.0;
+    this.maxLife = opts.maxLife ?? (Math.random() * 800 + 400);
+    this.age = 0;
+    this.type = opts.type ?? (Math.random() < 0.15 ? 'attractor' : Math.random() < 0.3 ? 'repulsor' : 'wanderer');
+    this.trail = [];
+    this.trailLength = Math.floor(this.radius * 12 + 8);
+    this.pulsePhase = Math.random() * Math.PI * 2;
+    this.orbitAngle = Math.random() * Math.PI * 2;
+    this.orbitSpeed = (Math.random() - 0.5) * 0.02;
+  }
+
+  update(dt) {
+    this.age += dt;
+    this.life = Math.max(0, 1 - this.age / this.maxLife);
+
+    if (this.life <= 0) return false;
+
+    // Wanderer: gentle sinusoidal drift
+    if (this.type === 'wanderer') {
+      this.orbitAngle += this.orbitSpeed;
+      this.vx += Math.cos(this.orbitAngle) * 0.02;
+      this.vy += Math.sin(this.orbitAngle) * 0.02;
+    }
+
+    // Apply velocity
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+
+    // Damping
+    this.vx *= 0.998;
+    this.vy *= 0.998;
+
+    // Wrap around edges with soft transition
+    const margin = 50;
+    if (this.x < -margin) this.x = W + margin;
+    if (this.x > W + margin) this.x = -margin;
+    if (this.y < -margin) this.y = H + margin;
+    if (this.y > H + margin) this.y = -margin;
+
+    // Trail
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > this.trailLength) {
+      this.trail.shift();
+    }
+
+    return true;
+  }
+
+  draw(ctx) {
+    const pulse = Math.sin(globalTime * 2 + this.pulsePhase) * 0.3 + 0.7;
+    const alpha = this.life * pulse;
+    const r = this.radius * breathScale;
+
+    // Trail
+    if (this.trail.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(this.trail[0].x, this.trail[0].y);
+      for (let i = 1; i < this.trail.length; i++) {
+        const t = this.trail[i];
+        const prev = this.trail[i - 1];
+        // Don't draw trail segment if it wrapped around
+        if (Math.abs(t.x - prev.x) > W / 2 || Math.abs(t.y - prev.y) > H / 2) {
+          ctx.moveTo(t.x, t.y);
+        } else {
+          ctx.lineTo(t.x, t.y);
+        }
+      }
+      // Gradient trail
+      for (let i = 1; i < this.trail.length; i++) {
+        const t = this.trail[i];
+        const prev = this.trail[i - 1];
+        if (Math.abs(t.x - prev.x) > W / 2 || Math.abs(t.y - prev.y) > H / 2) continue;
+        const segAlpha = (i / this.trail.length) * alpha * 0.2;
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(t.x, t.y);
+        ctx.strokeStyle = this.colorWithAlpha(segAlpha);
+        ctx.lineWidth = r * 0.5 * (i / this.trail.length);
+        ctx.stroke();
+      }
+    }
+
+    // Glow
+    const glowSize = r * (this.type === 'attractor' ? 8 : this.type === 'repulsor' ? 6 : 4);
+    const gradient = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, glowSize);
+    gradient.addColorStop(0, this.colorWithAlpha(alpha * 0.6));
+    gradient.addColorStop(0.4, this.colorWithAlpha(alpha * 0.15));
+    gradient.addColorStop(1, this.colorWithAlpha(0));
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, glowSize, 0, Math.PI * 2);
+    ctx.fillStyle = gradient;
+    ctx.fill();
+
+    // Core
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, r * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = this.colorWithAlpha(alpha * 0.9);
+    ctx.fill();
+
+    // Bright center
+    if (r > 1.5) {
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, r * 0.3, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,255,255,${alpha * 0.7})`;
+      ctx.fill();
+    }
+  }
+
+  colorWithAlpha(a) {
+    const hex = this.color;
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, a))})`;
+  }
+}
+
+// ---- Interaction forces ----
+function applyForces(dt) {
+  const G = 0.8; // gravity constant
+  for (let i = 0; i < particles.length; i++) {
+    const a = particles[i];
+    for (let j = i + 1; j < particles.length; j++) {
+      const b = particles[j];
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      let dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 1) dist = 1;
+      if (dist > 250) continue;
+
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      // Gravitational attraction with soft repulsion at close range
+      let force;
+      if (dist < 30) {
+        // Soft repulsion to prevent clumping
+        force = -G * 0.5 / (dist * dist) * a.mass * b.mass;
+      } else {
+        // Type-dependent forces
+        const typeForce = getTypeForce(a.type, b.type);
+        force = typeForce * G / (dist * dist) * Math.min(a.mass, b.mass);
+      }
+
+      const fx = nx * force * dt;
+      const fy = ny * force * dt;
+
+      a.vx += fx / a.mass;
+      a.vy += fy / a.mass;
+      b.vx -= fx / b.mass;
+      b.vy -= fy / b.mass;
+    }
+  }
+}
+
+function getTypeForce(t1, t2) {
+  if (t1 === 'attractor' || t2 === 'attractor') return 1.5;
+  if (t1 === 'repulsor' && t2 === 'repulsor') return -2.0;
+  if (t1 === 'repulsor' || t2 === 'repulsor') return -0.8;
+  return 0.5; // wanderer-wanderer: gentle attraction
+}
+
+// ---- Connection lines between close particles ----
+function drawConnections(ctx) {
+  const maxDist = 120;
+  for (let i = 0; i < particles.length; i++) {
+    const a = particles[i];
+    for (let j = i + 1; j < particles.length; j++) {
+      const b = particles[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > maxDist) continue;
+      if (Math.abs(dx) > W / 2 || Math.abs(dy) > H / 2) continue;
+
+      const alpha = (1 - dist / maxDist) * 0.12 * a.life * b.life;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = a.colorWithAlpha(alpha);
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+    }
+  }
+}
+
+// ---- Spawn particles ----
+function seedUniverse(count = 150) {
+  particles.length = 0;
+  for (let i = 0; i < count; i++) {
+    // Cluster around a few centers for organic feel
+    const cx = Math.random() * W;
+    const cy = Math.random() * H;
+    const spread = Math.random() * 200 + 50;
+    particles.push(new Particle(
+      cx + (Math.random() - 0.5) * spread,
+      cy + (Math.random() - 0.5) * spread
+    ));
+  }
+}
+
+function birthStar(x, y, count = 8) {
+  for (let i = 0; i < count; i++) {
+    if (particles.length >= MAX_PARTICLES) {
+      // Remove oldest
+      particles.shift();
+    }
+    const angle = (Math.PI * 2 * i) / count + Math.random() * 0.3;
+    const speed = Math.random() * 3 + 1;
+    particles.push(new Particle(x, y, {
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      radius: Math.random() * 3 + 1,
+      color: mood.colors[Math.floor(Math.random() * mood.colors.length)],
+    }));
+  }
+}
+
+// ---- Mouse interaction ----
+let mouse = { x: W / 2, y: H / 2, down: false, dragging: false };
+
+canvas.addEventListener('mousemove', e => {
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
+  if (mouse.down) {
+    mouse.dragging = true;
+    // Gravitational pull while dragging
+    for (const p of particles) {
+      const dx = mouse.x - p.x;
+      const dy = mouse.y - p.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > 400 || dist < 10) continue;
+      const force = 0.3 / (dist * 0.1);
+      p.vx += (dx / dist) * force;
+      p.vy += (dy / dist) * force;
+    }
+  }
+});
+
+canvas.addEventListener('mousedown', e => {
+  mouse.down = true;
+  mouse.dragging = false;
+});
+
+canvas.addEventListener('mouseup', e => {
+  if (!mouse.dragging) {
+    birthStar(e.clientX, e.clientY);
+  }
+  mouse.down = false;
+  mouse.dragging = false;
+});
+
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  breathScale = Math.max(0.3, Math.min(3, breathScale + e.deltaY * -0.001));
+}, { passive: false });
+
+// ---- Keyboard ----
+document.addEventListener('keydown', e => {
+  if (e.key === ' ') {
+    paused = !paused;
+    e.preventDefault();
+  }
+  if (e.key === 'r') {
+    seedUniverse();
+  }
+  if (e.key >= '1' && e.key <= '5') {
+    currentMood = parseInt(e.key);
+    mood = MOODS[currentMood];
+    // Recolor existing particles gradually
+    for (const p of particles) {
+      if (Math.random() < 0.6) {
+        p.color = mood.colors[Math.floor(Math.random() * mood.colors.length)];
+      }
+    }
+  }
+});
+
+// ---- Ambient particle spawning ----
+function ambientSpawn() {
+  if (particles.length < 80) {
+    const edge = Math.floor(Math.random() * 4);
+    let x, y, vx, vy;
+    switch (edge) {
+      case 0: x = -10; y = Math.random() * H; vx = Math.random() + 0.5; vy = (Math.random() - 0.5); break;
+      case 1: x = W + 10; y = Math.random() * H; vx = -(Math.random() + 0.5); vy = (Math.random() - 0.5); break;
+      case 2: x = Math.random() * W; y = -10; vx = (Math.random() - 0.5); vy = Math.random() + 0.5; break;
+      case 3: x = Math.random() * W; y = H + 10; vx = (Math.random() - 0.5); vy = -(Math.random() + 0.5); break;
+    }
+    particles.push(new Particle(x, y, { vx, vy }));
+  }
+}
+
+// ---- Main loop ----
+let lastTime = performance.now();
+let frameCount = 0;
+let fps = 60;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+
+  const rawDt = (now - lastTime) / 1000;
+  lastTime = now;
+  const dt = Math.min(rawDt, 0.05); // Cap delta
+
+  if (paused) {
+    stats.textContent = `⏸ PAUSED · ${particles.length} particles`;
+    return;
+  }
+
+  globalTime += dt;
+  frameCount++;
+
+  // FPS counter
+  if (frameCount % 30 === 0) {
+    fps = Math.round(1 / rawDt);
+  }
+
+  // Background fade (creates trail effect)
+  const bg = mood.bg;
+  ctx.fillStyle = `rgba(${bg[0]},${bg[1]},${bg[2]},${mood.trailAlpha})`;
+  ctx.fillRect(0, 0, W, H);
+
+  // Breathing effect
+  const breath = Math.sin(globalTime * 0.3) * 0.1 + 1;
+  breathScale = breathScale * 0.99 + breath * 0.01;
+
+  // Ambient spawning
+  if (Math.random() < 0.02) ambientSpawn();
+
+  // Update physics
+  applyForces(dt);
+
+  // Update and remove dead particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    if (!particles[i].update(dt)) {
+      particles.splice(i, 1);
+    }
+  }
+
+  // Draw connections
+  drawConnections(ctx);
+
+  // Draw particles
+  for (const p of particles) {
+    p.draw(ctx);
+  }
+
+  // Subtle vignette
+  const vignette = ctx.createRadialGradient(W/2, H/2, W*0.3, W/2, H/2, W*0.8);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(1, 'rgba(0,0,0,0.3)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, W, H);
+
+  // Stats
+  stats.textContent = `${mood.name} · ${particles.length} particles · ${fps}fps`;
+}
+
+// ---- Boot ----
+seedUniverse(120);
+
+// Initial black canvas
+ctx.fillStyle = '#000';
+ctx.fillRect(0, 0, W, H);
+
+requestAnimationFrame(loop);
+
+// ---- Touch support ----
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const touch = e.touches[0];
+  birthStar(touch.clientX, touch.clientY);
+}, { passive: false });
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const touch = e.touches[0];
+  for (const p of particles) {
+    const dx = touch.clientX - p.x;
+    const dy = touch.clientY - p.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist > 400 || dist < 10) continue;
+    const force = 0.3 / (dist * 0.1);
+    p.vx += (dx / dist) * force;
+    p.vy += (dy / dist) * force;
+  }
+}, { passive: false });
+
+</script>
+</body>
+</html>
